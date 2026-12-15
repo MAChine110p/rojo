@@ -4,7 +4,7 @@
 
 ## 1. 确认执行位置和 GPU
 
-在拥有 Docker 访问权限、已配置 NVIDIA Container Toolkit 的 Linux x86_64 GPU 宿主机上执行。当前项目 README 中的课堂 SSH 入口会进入预先分配的课堂容器。若接手 Agent 只有该入口，使用 [README 的课堂启动命令](../README.md#课堂快速启动)。要执行下文的 Docker 路线，需要使用已获授权的宿主机执行入口。
+在拥有 Docker 访问权限、已配置 NVIDIA Container Toolkit 的 Linux x86_64 GPU 宿主机上执行，并在该主机的项目根目录运行命令。本手册介绍 Docker 路线；直接使用 Isaac Sim 运行单个任务，见 [README 的快速启动](../README.md#快速启动)。
 
 进入服务器上的项目根目录。若项目尚未同步，首跑需要 `isaac_backend/`、`tasks/droid_006/` 和本文件。Harbor 路线还需要同步 `jobs/harbor-isaac/droid_006/`。直接仿真从 `isaac_backend/scenes/droid_006.json` 读取场景，无需传输 DROID 原始视频或安装项目的 pip 版 Isaac Sim。
 
@@ -115,17 +115,16 @@ docker stop "$SIM_CONTAINER" && docker rm "$SIM_CONTAINER"
 
 汇报容器是否就绪、三路图像是否可读、控制是否推进、判分是否成功、动作和观测条数、失败原因及产物目录。项目已有的 `jobs/droid_006-server-smoke/` 记录显示取图和控制走通，479 步动作对应 480 条观测，任务因方块距黑碗过远及终局稳定条件未满足而失败。本次结果以新目录内的文件为准。
 
-## 5. 用 Harbor 跑其他 Agent
+## 5. 用 Harbor 跑 Codex
 
-需要 Harbor 独立 verifier、Agent ATIF 或后续 SFT 时，用已生成的 Harbor 任务包。如果前面启动过直接仿真实例，先按第 4 节收集日志并释放 GPU。先在服务器上运行 `harbor run --help`，确认该版本支持接手 Agent 的名字或自定义适配器。按该 Agent 的方式提前配置凭据。
+需要 Harbor 独立 verifier、Agent ATIF 或后续 SFT 时，用已生成的 Harbor 任务包。如果前面启动过直接仿真实例，先按第 4 节收集日志并释放 GPU。项目根目录的 `harbor.yaml` 选择 Codex，运行前请配置 Codex 凭据。
 
 ```bash
 export ISAAC_IMAGE=nvcr.io/nvidia/isaac-sim:5.1.0
 export ISAAC_BACKEND_DIR="$PWD/isaac_backend"
-export HARBOR_AGENT='替换为实际Agent名'
 
 docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml config
-harbor run -p jobs/harbor-isaac/droid_006 -e docker -a "$HARBOR_AGENT" -n 1 -o jobs/harbor-agent-runs
+harbor run -c harbor.yaml -p jobs/harbor-isaac/droid_006 -e docker -n 1 -o jobs/harbor-agent-runs
 ```
 
 Compose 默认请求一张 GPU。在共享多卡宿主机上，把任务副本的 Compose 配置中的 `count: 1` 替换为 `device_ids: ["已分配 GPU 的 UUID"]`，再对副本执行配置检查和运行。用 `-n 1` 先跑单个试验。任务包给 Agent 420 秒，仿真命令设为 600 秒。延长试验时，在任务包副本里一起调整 `[agent].timeout_sec` 和 `--seconds`，并留出 Agent 初始化时间。

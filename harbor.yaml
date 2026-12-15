@@ -1,0 +1,3 @@
+agents:
+  - name: codex
+    model_name: gpt-6.2-sol

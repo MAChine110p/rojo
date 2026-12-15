@@ -31,39 +31,36 @@ flowchart LR
 
 [项目指引](docs/project-guide.md)按《RoboUniverse-10K》的方法梳理场景验收、Harbor 批跑和轨迹采集。
 
-## 课堂快速启动
+## 快速启动
 
-### 1. 从自己的电脑登录
+### 1. 配置 Isaac Sim 环境
 
-使用教师分配的学生账号和端口。第 1 组在能访问校内网的终端执行以下命令。校外通常需要先连接学校 VPN。首次连接时，请和教师核对 SSH 主机指纹。
-
-```bash
-ssh -p 2201 class01@10.62.25.137
-```
-
-第 2 至 8 组依次使用账号 `class02` 至 `class08`，端口 `2202` 至 `2208`。登录后运行 `hostname` 和 `whoami`，第 1 组应分别显示 `class-group-01` 和 `class01`。看到 `class01@class-group-01` 提示符后可以直接进入下一步。Podman 启停由服务器管理账号负责。
-
-### 2. 在容器内激活共享环境
-
-每次打开新终端，按完整路径激活环境。登录时如果看到 `EnvironmentNameNotFound: lab`，也可以直接执行以下命令。容器的 Conda 搜索路径未包含共享环境所在目录。
+从项目根目录运行。需要 Isaac Sim 5.1，选择以下一种运行环境：
 
 ```bash
-conda activate /home/ycpy/miniconda3/envs/lab && cd /workspace/rl_training/RoboUniverse
-command -v python
-python -c 'import torch; print("PyTorch", torch.__version__); print("CUDA available", torch.cuda.is_available()); print("GPU count", torch.cuda.device_count())'
+# 方式一：使用已安装的 Isaac Sim
+export ISAAC_SIM_ROOT=/path/to/isaac-sim
 ```
 
-Python 应指向 `/home/ycpy/miniconda3/envs/lab/bin/python`，CUDA 应显示 `True`，GPU 数量应为 `1`。课堂依赖已装在共享只读环境中。
-
-### 3. 启动单个仿真任务
-
-在已激活环境的项目根目录执行。默认以无界面模式运行，保留这个终端给仿真进程。
+若使用 Isaac Sim Python 包，需在 Linux x86_64、Python 3.11 和兼容的 NVIDIA 驱动环境中安装项目依赖：
 
 ```bash
-ISAAC_PYTHON="$(command -v python)" bash isaac_backend/run.sh --task droid_006 --out "jobs/droid_006-direct-$(date +%Y%m%d-%H%M%S)"
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python --only-binary :all: -r requirements.txt
+export ISAAC_PYTHON="$PWD/.venv/bin/python"
 ```
 
-在同一容器另开一个 SSH 终端，重复第 2 步后检查控制接口。接口默认监听 `127.0.0.1:8000`。
+`isaac_backend/run.sh` 会使用 `ISAAC_PYTHON`；未设置时则使用 `$ISAAC_SIM_ROOT/python.sh`。
+
+### 2. 启动单个仿真任务
+
+在配置好 Isaac Sim 环境的项目根目录执行。默认以无界面模式运行，保留这个终端给仿真进程。
+
+```bash
+bash isaac_backend/run.sh --task droid_006 --out "jobs/droid_006-direct-$(date +%Y%m%d-%H%M%S)"
+```
+
+在同一主机另开一个终端检查控制接口。接口默认监听 `127.0.0.1:8000`。
 
 ```bash
 python isaac_backend/robot_api.py describe
@@ -72,7 +69,7 @@ python isaac_backend/robot_api.py observe --camera exterior_image_1_left
 
 Agent 可调用 `step` 和 `step_chunk` 推进仿真，再调用 `finish` 提交。关节顺序和单位由 `describe` 返回，输出目录保存 `trajectory.json` 和 `result.json`。
 
-自行部署时，也可以用 `ISAAC_SIM_ROOT` 指向 Isaac Sim 5.1 独立安装目录，或用 `ISAAC_PYTHON` 指定对应的解释器。可用 `ROBOT_API_URL` 配置客户端连接地址。
+另一个终端如需连接其他主机或端口，可用 `ROBOT_API_URL` 配置客户端连接地址。
 
 ## 使用 Harbor 批跑
 
@@ -95,7 +92,7 @@ docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml co
 
 ```bash
 harbor run -p jobs/harbor-isaac/droid_006 -e docker -a nop -n 1
-harbor run -p jobs/harbor-isaac/droid_006 -e docker -a codex -n 1
+harbor run -c harbor.yaml -p jobs/harbor-isaac/droid_006 -e docker -n 1
 ```
 
 将 `-p` 指向 `jobs/harbor-isaac` 可遍历全部任务。每个 trial 启动一个 Isaac Sim 实例，单卡先用 `-n 1`。更新源任务后，可用 `python isaac_backend/package_harbor.py --out jobs/harbor-isaac-next` 打包到新目录。可通过 `HARBOR_ISAAC_AGENT_IMAGE`、`HARBOR_ISAAC_VERIFIER_IMAGE` 指定兼容的 Node 22 Debian、Python 3.12 镜像或镜像站地址。
@@ -108,7 +105,7 @@ harbor run -p jobs/harbor-isaac/droid_006 -e docker -a oracle -n 1
 
 Codex 通过 `describe`、`observe`、`step`、`step_chunk` 和 `finish` 与仿真交互。Harbor 从仿真容器收集 `simulation-result.json` 与 `simulation-trajectory.json`，独立 verifier 核对任务 ID、结果和轨迹步数后写奖励。仿真异常或产物不一致时，verifier 报错。
 
-截至 2026 年 12 月 13 日，当前课堂 SSH 会话的 Docker CLI 无法连接 Docker 服务。课堂环境可用上一节的共享 Python 直接运行场景。Harbor GPU 试跑需要可访问的 Docker 服务和已配置 GPU 的容器环境。共享多卡主机的选卡方式见 [Docker 运行手册](docs/docker-agent-runbook.md)。
+Harbor GPU 批跑需要可访问的 Docker 服务和配置了 NVIDIA Container Toolkit 的 GPU 主机。无法使用 Docker 时，可按[快速启动](#快速启动)配置 Isaac Sim 环境并直接运行单个任务。共享多卡主机的选卡方式见 [Docker 运行手册](docs/docker-agent-runbook.md)。
 
 ## 导出 SFT 数据
 
