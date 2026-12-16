@@ -85,22 +85,25 @@ export ISAAC_IMAGE=nvcr.io/nvidia/isaac-sim:5.1.0
 export ISAAC_BACKEND_DIR="$PWD/isaac_backend"
 export GPU_UUID='GPU-替换为分配卡的UUID'
 docker run --rm --gpus "device=$GPU_UUID" --entrypoint nvidia-smi "$ISAAC_IMAGE" -L
+python3 isaac_backend/package_harbor.py
 docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml config
 ```
 
 先用 `nop` 检查容器启动、产物收集和独立判分。由于它不提交动作，预期奖励为 0。随后用已配置凭据和模型的 Codex 运行同一任务。
 
 ```bash
-harbor run -p jobs/harbor-isaac/droid_006 -e docker -a nop -n 1
-harbor run -c harbor.yaml -p jobs/harbor-isaac/droid_006 -e docker -n 1
+harbor run -p jobs/harbor-isaac/droid_006 -e docker -a nop -n 1 -o ../log
+harbor run -c harbor.yaml
 ```
 
-将 `-p` 指向 `jobs/harbor-isaac` 可遍历全部任务。每个 trial 启动一个 Isaac Sim 实例，单卡先用 `-n 1`。更新源任务后，可用 `python isaac_backend/package_harbor.py --out jobs/harbor-isaac-next` 打包到新目录。可通过 `HARBOR_ISAAC_AGENT_IMAGE`、`HARBOR_ISAAC_VERIFIER_IMAGE` 指定兼容的 Node 22 Debian、Python 3.12 镜像或镜像站地址。
+`harbor.yaml` 默认用 Docker 和 `gpt-6.2-sol` 运行一次 `droid_006`，产物写入工作区的 `log/`。已有任务包时可跳过打包步骤。使用 OpenAI 兼容的 Responses 服务时，通过环境变量设置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
+
+给 Codex 命令加 `-p jobs/harbor-isaac` 可遍历全部任务，加 `-p jobs/harbor-isaac/droid_074` 可指定其他单个任务。每个 trial 启动一个 Isaac Sim 实例，Job 默认串行执行。更新源任务后，可用 `python3 isaac_backend/package_harbor.py --out jobs/harbor-isaac-next` 打包到新目录，再用 `-p` 指定该目录或其中的任务。可通过 `HARBOR_ISAAC_AGENT_IMAGE`、`HARBOR_ISAAC_VERIFIER_IMAGE` 指定兼容的 Node 22 Debian、Python 3.12 镜像或镜像站地址。
 
 已有 Oracle 的任务及逐项验收见 [Oracle 状态](docs/oracle-status.md)。仿真容器可用时，可用以下命令跑参考策略并收集独立 verifier 的奖励。
 
 ```bash
-harbor run -p jobs/harbor-isaac/droid_006 -e docker -a oracle -n 1
+harbor run -p jobs/harbor-isaac/droid_006 -e docker -a oracle -n 1 -o ../log
 ```
 
 Codex 通过 `describe`、`observe`、`step`、`step_chunk` 和 `finish` 与仿真交互。Harbor 从仿真容器收集 `simulation-result.json` 与 `simulation-trajectory.json`，独立 verifier 核对任务 ID、结果和轨迹步数后写奖励。仿真异常或产物不一致时，verifier 报错。

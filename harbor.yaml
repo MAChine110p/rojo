@@ -1,3 +1,14 @@
+schema_version: 2
+jobs_dir: ../log
+n_concurrent_trials: 1
+n_samples: 1
+
+environment:
+  type: docker
+
 agents:
   - name: codex
     model_name: gpt-6.2-sol
+
+tasks:
+  - path: jobs/harbor-isaac/droid_006

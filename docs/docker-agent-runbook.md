@@ -124,7 +124,7 @@ export ISAAC_IMAGE=nvcr.io/nvidia/isaac-sim:5.1.0
 export ISAAC_BACKEND_DIR="$PWD/isaac_backend"
 
 docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml config
-harbor run -c harbor.yaml -p jobs/harbor-isaac/droid_006 -e docker -n 1 -o jobs/harbor-agent-runs
+harbor run -c harbor.yaml
 ```
 
 Compose 默认请求一张 GPU。在共享多卡宿主机上，把任务副本的 Compose 配置中的 `count: 1` 替换为 `device_ids: ["已分配 GPU 的 UUID"]`，再对副本执行配置检查和运行。用 `-n 1` 先跑单个试验。任务包给 Agent 420 秒，仿真命令设为 600 秒。延长试验时，在任务包副本里一起调整 `[agent].timeout_sec` 和 `--seconds`，并留出 Agent 初始化时间。
