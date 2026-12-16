@@ -120,14 +120,14 @@ docker stop "$SIM_CONTAINER" && docker rm "$SIM_CONTAINER"
 需要 Harbor 独立 verifier、Agent ATIF 或后续 SFT 时，用已生成的 Harbor 任务包。如果前面启动过直接仿真实例，先按第 4 节收集日志并释放 GPU。项目根目录的 `harbor.yaml` 选择 Codex，运行前请配置 Codex 凭据。
 
 ```bash
-export ISAAC_IMAGE=nvcr.io/nvidia/isaac-sim:5.1.0
 export ISAAC_BACKEND_DIR="$PWD/isaac_backend"
 
+test -f jobs/harbor-isaac/droid_006/task.toml || python3 isaac_backend/package_harbor.py
 docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml config
 harbor run -c harbor.yaml
 ```
 
-Compose 默认请求一张 GPU。在共享多卡宿主机上，把任务副本的 Compose 配置中的 `count: 1` 替换为 `device_ids: ["已分配 GPU 的 UUID"]`，再对副本执行配置检查和运行。用 `-n 1` 先跑单个试验。任务包给 Agent 420 秒，仿真命令设为 600 秒。延长试验时，在任务包副本里一起调整 `[agent].timeout_sec` 和 `--seconds`，并留出 Agent 初始化时间。
+Compose 默认请求一张 GPU。在共享多卡宿主机上，把任务副本的 Compose 配置中的 `count: 1` 替换为 `device_ids: ["已分配 GPU 的 UUID"]`，再对副本执行配置检查和运行。用 `-n 1` 先跑单个试验。任务包的仿真时限为 1200 秒，Agent 时限为 1020 秒，预留 180 秒给 Agent 初始化。延长试验时，在任务包副本里一起调整 `[agent].timeout_sec` 和 `--seconds`。
 
 Harbor 将导出仿真结果和轨迹，独立 verifier 负责写奖励。采集 SFT 时应保存接手 Agent 实际产出的 ATIF，并按 [项目 README 的回放与导出步骤](../README.md#导出-sft-数据)验收。直接 Docker 路线记录的是 API 控制动作与本体观测。
 

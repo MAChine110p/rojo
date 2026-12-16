@@ -8,7 +8,7 @@ environment:
 
 agents:
   - name: codex
-    model_name: gpt-6.2-sol
+    model_name: gpt-6.3-astra
 
 tasks:
   - path: jobs/harbor-isaac/droid_006

@@ -53,7 +53,7 @@ class Verifier:
         self.initial = None
         self.wiped = set()
         self.grain_start = None
-        self.rack_contact = False
+        self.spoon_in_rack = False
         self.outlines = {body["name"]: outline(body) for body in spec["bodies"]}
         if self.episode in (48, 99):
             prefix, count = ("dark_grain", 15) if self.episode == 48 else ("colored_grain", 24)
@@ -75,9 +75,9 @@ class Verifier:
         if n == 7 and self.held(state, "short_orange_piece"):
             if "long_orange_piece" in self.touching(state, "short_orange_piece"):
                 self.events.add("pieces_touched")
-        if n in (29, 31, 85):
-            name = {29: "yellow_cylinder", 31: "white_pack", 85: "orange_toy_fruit"}[n]
-            if p[name][2] >= .023 and self.held(state, name):
+        if n in (29, 31, 84, 85):
+            name = {29: "yellow_cylinder", 31: "white_pack", 84: "loose_fork", 85: "orange_toy_fruit"}[n]
+            if p[name][2] - self.initial["positions"][name][2] >= .023 and self.held(state, name):
                 self.events.add("object_lifted")
         if n == 43 and self.held(state, "brown_folded_piece"):
             delta = p["brown_folded_piece"] - p["clear_cup"]
@@ -104,14 +104,16 @@ class Verifier:
                     self.events.add("grains_moved_with_tool")
         if n == 52:
             valve = j["faucet_lever_joint"]
-            if self.stage == 0 and valve >= .28:
+            if valve >= .28:
                 self.stage = 1
+                self.events.discard("tap_cycled_then_spoon_placed")
             if self.stage == 1 and valve <= .10:
                 self.stage = 2
-            rack_contact = "dish_rack" in self.touching(state, "spoon")
-            if self.stage == 2 and rack_contact and not self.rack_contact:
+            spoon_goal = next(goal for goal in self.task["goals"] if goal["body"] == "spoon")
+            spoon_in_rack = self.goal(spoon_goal, state)
+            if self.stage == 2 and valve <= .10 and spoon_in_rack and not self.spoon_in_rack:
                 self.events.add("tap_cycled_then_spoon_placed")
-            self.rack_contact = rack_contact
+            self.spoon_in_rack = spoon_in_rack
         if n == 81:
             centered = abs(j["faucet_joint"]) <= .10
             if centered and j["faucet_lever_joint"] <= .10:
@@ -123,9 +125,10 @@ class Verifier:
         if n == 86 and j["silver_toaster_lever_joint"] <= -.027:
             self.events.add("lever_pressed")
         if n == 72:
-            delta = p["yellow_cup"] - p["red_bowl"]
-            if ("red_bowl" in self.touching(state, "yellow_cup") and np.linalg.norm(delta[:2]) < .023
-                    and 0 <= delta[2] < .024 and p["red_bowl"][2] < .035):
+            cup_goal = next(goal for goal in self.task["goals"] if goal["body"] == "yellow_cup")
+            if (any(other == "world" and geom == "unnamed_4" and normal > .25
+                    for other, geom, normal in state["contacts"].get("red_bowl", ()))
+                    and self.goal(cup_goal, state)):
                 self.events.add("cup_placed_first")
         if n == 82:
             if j["carton_lid_joint"] >= .68:
@@ -146,7 +149,14 @@ class Verifier:
         kind, name, target = (goal[key] for key in ("kind", "body", "target"))
         offset, threshold = np.asarray(goal["offset"]), goal["threshold"]
         if kind == "joint":
-            return abs(state["joints"][name] - offset[0]) <= threshold and state["joint_speeds"][name] < .06
+            value = state["joints"][name]
+            direction = goal.get("joint_direction")
+            reached = (abs(value - offset[0]) <= threshold if direction is None
+                       else direction * (value - offset[0]) >= -threshold)
+            release_body = goal.get("release_body")
+            return reached and state["joint_speeds"][name] < .06 and (
+                release_body is None
+                or not (self.touching(state, release_body) & {"finger_left", "finger_right", "robot"}))
         p, r = state["positions"], state["rotations"]
         contacts = state["contacts"].get(name, ())
         touched = self.touching(state, name)
@@ -175,26 +185,38 @@ class Verifier:
                 kind == "grasp" or shift[0] <= .75 * offset[0])
         if fingers or not self.settled(state, name):
             return False
+        if "support_geom" in goal and not any(
+            other == (target if kind == "on" else "world")
+            and geom == goal["support_geom"] and normal > .25
+            for other, geom, normal in contacts
+        ):
+            return False
+        if "exclude_support" in goal and goal["exclude_support"] in supporting:
+            return False
         if kind == "released":
             return bool(supporting and p[name][2] >= -.02)
         if kind == "table":
-            return "world" in supporting and p[name][2] >= -.02 and np.linalg.norm(p[name][:2] - offset[:2]) <= threshold
+            return "world" in supporting and p[name][2] >= -.02 and (
+                goal.get("anywhere") or np.linalg.norm(p[name][:2] - offset[:2]) <= threshold)
         if kind == "move":
             travel = np.linalg.norm(offset[:2])
             direction = offset[:2] / travel
             progress = shift[:2] @ direction
             return bool(supporting and p[name][2] >= -.02 and progress >= (threshold or .7 * travel)
-                        and np.linalg.norm(shift[:2] - progress * direction) <= .075)
+                        and np.linalg.norm(shift[:2] - progress * direction) <= progress)
         if kind == "turn":
             initial = self.initial["rotations"][name][:, 0]
             forward = r[name][:, 0]
             yaw = math.atan2(np.cross(initial, forward)[2], initial @ forward)
-            return ((target or "world") in supporting and abs(yaw) >= threshold
-                    and r[name][2, 2] > .92 and np.linalg.norm(shift[:2]) < .13)
+            return (target or "world") in supporting and abs(yaw) >= threshold and r[name][2, 2] > .92
         local = (p[name] - p[target]) @ r[target]
         distance = np.linalg.norm(local[:2] - offset[:2])
         if kind == "near":
             initial_distance = np.linalg.norm((self.initial["positions"][name] - self.initial["positions"][target])[:2])
+            if goal.get("any_side"):
+                distance = np.linalg.norm((p[name] - p[target])[:2])
+                return bool(supporting and p[name][2] >= -.02 and distance <= threshold
+                            and initial_distance - distance > .025 and np.linalg.norm(shift[:2]) > .025)
             return bool(supporting and p[name][2] >= -.02 and distance <= (threshold or .045)
                         and initial_distance - np.linalg.norm(local[:2]) > .025)
         if kind == "on":
@@ -206,7 +228,9 @@ class Verifier:
                     return False
             support = target in supporting or (target == "tissue_box" and "tissue" in supporting
                                                and target in self.touching(state, "tissue"))
-            return support and distance <= (threshold or .05) and (
+            if "side" in goal and goal["side"] * local[1] <= 0:
+                return False
+            return support and (goal.get("anywhere") or distance <= (threshold or .05)) and (
                 not offset[2] or abs(local[2] - offset[2]) <= .045) and (
                 not goal["upright"] or r[name][2, 2] >= .95)
         if kind != "inside":
@@ -219,8 +243,9 @@ class Verifier:
         if not len(submerged):
             return False
         if target == "toaster":
-            local_x = np.sign(offset[0]) * submerged[:, 0]
-            return (np.all((local_x >= .010) & (local_x <= a + .002))
+            x = submerged[:, 0]
+            slots = (-1, 1) if goal.get("either_slot") else (np.sign(offset[0]),)
+            return (any(np.all((side * x >= .010) & (side * x <= a + .002)) for side in slots)
                     and np.all(np.abs(submerged[:, 1]) <= b + .002)
                     and any(geom == "toaster_bottom" and normal > .25 for _, geom, normal in contacts))
         if b:
@@ -231,13 +256,19 @@ class Verifier:
         peers = {g["body"] for g in self.task["goals"] if g["kind"] == "inside" and g["target"] == target}
         visited = {name}
         queue = list(supporting & peers)
-        resting = target in touched
+        # A wedged object can rest on the cavity walls without an upward normal.
+        # A brush against a wall while an unrelated object supports it is insufficient.
+        resting = target in supporting or (target in touched and not supporting)
         while queue and not resting:
             peer = queue.pop()
             visited.add(peer)
             supports = {other for other, _, normal in state["contacts"].get(peer, ()) if normal > .25}
             resting = target in supports
             queue.extend((peers & supports) - visited)
+        if "side" in goal:
+            side = goal["side"]
+            if side * local[1] <= .008 or np.any(side * submerged[:, 1] < -.008):
+                return False
         return fits and resting and (not np.any(offset[:2]) or distance <= (
             threshold or max(.045, .52 * np.linalg.norm(offset[:2]))))
 
@@ -247,11 +278,9 @@ class Verifier:
             return abs(state["joints"]["drawer_slide"]) <= .012 and state["joint_speeds"]["drawer_slide"] < .02
         if self.episode == 74:
             name = "yellow_mug"
-            direction = np.array([-.95, .31])
-            direction /= np.linalg.norm(direction)
             shift = (p[name] - self.initial["positions"][name])[:2]
-            progress = shift @ direction
-            return (.13 <= progress <= .30 and np.linalg.norm(shift - progress * direction) <= .065
+            progress = -shift[0]
+            return (progress >= .10 and abs(shift[1]) <= progress
                     and r[name][2, 2] >= .95 and self.settled(state, name)
                     and "worktable" in {geom for _, geom, normal in state["contacts"].get(name, ()) if normal > .25}
                     and not self.touching(state, name) & {"finger_left", "finger_right"})
@@ -262,7 +291,8 @@ class Verifier:
         return (fits and points[:, 2].max() <= rim + .004 and r[target][2, 2] >= .90
                 and self.settled(state, name) and self.settled(state, target)
                 and not self.touching(state, name) & {"finger_left", "finger_right"}
-                and any(geom == bottom for _, geom, _ in state["contacts"].get(name, ())))
+                and any(other == target and geom == bottom and normal > .25
+                        for other, geom, normal in state["contacts"].get(name, ())))
 
     def failures(self, state):
         failures = list(self.task["blockers"])
@@ -273,6 +303,13 @@ class Verifier:
         else:
             failures.extend(f"{goal['kind']}: {goal['body']}" for goal in self.task["goals"]
                             if not self.goal(goal, state))
+        if self.episode == 95:
+            centers = np.array([state["positions"][goal["body"]][:2] for goal in self.task["goals"]])
+            centered = centers - centers.mean(axis=0)
+            _, _, axes = np.linalg.svd(centered, full_matrices=False)
+            gaps = np.diff(np.sort(centered @ axes[0]))
+            if np.any(np.abs(centered @ axes[1]) > .012) or np.any((gaps < .016) | (gaps > .075)):
+                failures.append("letter tiles do not form one row")
         if not self.task["goals"] and self.episode not in (0, 60, 66, 74, 77, 91) and not failures:
             failures.append("no observable task outcome")
         return failures

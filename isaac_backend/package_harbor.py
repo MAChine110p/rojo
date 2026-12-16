@@ -1,17 +1,38 @@
 """Package all migrated DROID episodes for Harbor Docker Compose."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
+SIMULATION_IMAGE = "nvcr.io/nvidia/isaac-sim@sha256:f3563cb2ba0c18af0b2fb321360dcb73a917b899f879e3213623d6bee484fa54"
+AGENT_BASE = "public.ecr.aws/docker/library/node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
+VERIFIER_BASE = "public.ecr.aws/docker/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+
+AGENT_DOCKERFILE = """FROM BASE_IMAGE_REF
+RUN if ! (git --version && python3 -c "import numpy, scipy" && python -c "import numpy, scipy"); then \\
+        apt-get update && apt-get install -y --no-install-recommends \\
+            python3 python-is-python3 python3-numpy python3-scipy git ca-certificates \\
+        && rm -rf /var/lib/apt/lists/*; \\
+    fi && python -c "import numpy, scipy"
+WORKDIR /app
+COPY robot_api.py /app/robot_api.py
+ENV PYTHONPATH=/app
+RUN npm install -g @openai/codex@0.177.4 && codex --version
+"""
+
+VERIFIER_DOCKERFILE = """FROM BASE_IMAGE_REF
+COPY --chmod=755 test.sh /tests/test.sh
+"""
 
 COMPOSE = """services:
   main:
-    build:
-      context: .
-      args:
-        AGENT_BASE_IMAGE: ${HARBOR_ISAAC_AGENT_IMAGE:-docker.io/library/node:22-bookworm-slim}
+    image: AGENT_IMAGE_REF
+    pull_policy: never
     environment:
       ROBOT_API_URL: http://simulation:8000
     networks: [default, robot]
@@ -19,9 +40,10 @@ COMPOSE = """services:
       simulation:
         condition: service_healthy
   simulation:
-    image: ${ISAAC_IMAGE:?Set ISAAC_IMAGE to the installed Isaac Sim container image}
+    image: ${ISAAC_IMAGE:-SIMULATION_IMAGE_REF}
+    pull_policy: missing
     entrypoint: ["/isaac-sim/python.sh", "/backend/run.py"]
-    command: ["--task", "TASK_ID", "--host", "0.0.0.0", "--out", "/state", "--seconds", "600", "--disable-health-endpoint"]
+    command: ["--task", "TASK_ID", "--host", "0.0.0.0", "--out", "/state", "--seconds", "1200", "--disable-health-endpoint"]
     environment:
       ACCEPT_EULA: "Y"
       PRIVACY_CONSENT: "N"
@@ -67,13 +89,20 @@ service = "simulation"
 task = "TASK_ID"
 
 [agent]
-timeout_sec = 420
+timeout_sec = 1020
 
 [verifier]
 environment_mode = "separate"
 timeout_sec = 30
 
+[verifier.env]
+DROID_TASK_ID = "TASK_ID"
+
+[verifier.environment]
+docker_image = "VERIFIER_IMAGE_REF"
+
 [environment]
+docker_image = "AGENT_IMAGE_REF"
 build_timeout_sec = 900
 """
 
@@ -91,12 +120,14 @@ set -eu
 mkdir -p /logs/verifier
 python - <<'GRADE'
 import json
+import os
 from pathlib import Path
 
 state = Path("/state")
 result = json.loads((state / "result.json").read_text())
 trajectory = json.loads((state / "trajectory.json").read_text())
-if result.get("task") != "TASK_ID" or trajectory.get("task") != "TASK_ID":
+task = os.environ["DROID_TASK_ID"]
+if result.get("task") != task or trajectory.get("task") != task:
     raise ValueError("Unexpected simulation task in collected artifacts")
 if result.get("reason") == "simulator exception":
     raise RuntimeError("Simulator failed before submission")
@@ -110,15 +141,63 @@ if not isinstance(actions, list) or not isinstance(observations, list):
 if result.get("reason") == "episode unfinished":
     if result["success"] or actions or observations:
         raise ValueError("Inconsistent unfinished episode")
-elif result.get("steps") != len(actions) or len(observations) != len(actions) + 1:
-    raise ValueError("Simulation verdict and trajectory step counts disagree")
+else:
+    if type(result.get("steps")) is not int or result["steps"] != len(actions) or len(observations) != len(actions) + 1:
+        raise ValueError("Simulation verdict and trajectory step counts disagree")
+    if result["success"] and len(actions) < 15:
+        raise ValueError("Successful verdict lacks the final control window")
+    if any(not isinstance(item, dict) or type(item.get("step")) is not int or item["step"] != index
+           for index, item in enumerate(observations)):
+        raise ValueError("Simulation observations are missing consecutive step numbers")
 
 Path("/logs/verifier/reward.txt").write_text(f"{int(result['success'])}\\n")
 GRADE
 """
 
 
+def shared_image(role, base, dockerfile, filename, contents):
+    if not base or any(character.isspace() for character in base):
+        raise ValueError(f"Invalid Docker base image: {base!r}")
+    dockerfile = dockerfile.replace("BASE_IMAGE_REF", base)
+    recipe = json.dumps([dockerfile, filename, contents.hex()]).encode()
+    image = f"rojo-harbor-{role}:{hashlib.sha256(recipe).hexdigest()[:24]}"
+    cached = subprocess.run(
+        ["docker", "image", "inspect", image],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if cached.returncode == 0:
+        print(f"Reusing {image}", flush=True)
+        return image
+
+    with tempfile.TemporaryDirectory(prefix="rojo-harbor-image-") as context:
+        context = Path(context)
+        (context / "Dockerfile").write_text(dockerfile)
+        (context / filename).write_bytes(contents)
+        subprocess.run(
+            ["docker", "build", "--tag", image, str(context)],
+            check=True,
+        )
+    return image
+
+
 def package(output):
+    if output.exists():
+        raise FileExistsError(output)
+    agent_image = shared_image(
+        "agent", os.environ.get("HARBOR_ISAAC_AGENT_IMAGE") or AGENT_BASE,
+        AGENT_DOCKERFILE, "robot_api.py", (ROOT / "robot_api.py").read_bytes(),
+    )
+    verifier_image = shared_image(
+        "verifier", os.environ.get("HARBOR_ISAAC_VERIFIER_IMAGE") or VERIFIER_BASE,
+        VERIFIER_DOCKERFILE, "test.sh", TEST.encode(),
+    )
+    config = CONFIG.replace("AGENT_IMAGE_REF", agent_image).replace(
+        "VERIFIER_IMAGE_REF", verifier_image
+    )
+    compose = COMPOSE.replace("AGENT_IMAGE_REF", agent_image).replace(
+        "SIMULATION_IMAGE_REF", SIMULATION_IMAGE
+    )
     output.mkdir(parents=True, exist_ok=False)
     for specfile in sorted((ROOT / "scenes").glob("droid_*.json")):
         name = specfile.stem
@@ -129,28 +208,13 @@ def package(output):
         env.mkdir(parents=True)
         verifier.mkdir()
         (task / "instruction.md").write_text(f"# {name}\n\n{spec['task']['instruction']}\n{DOC}")
-        (task / "task.toml").write_text(CONFIG.replace("TASK_ID", name))
-        (env / "docker-compose.yaml").write_text(COMPOSE.replace("TASK_ID", name))
-        (env / "Dockerfile").write_text(
-            "ARG AGENT_BASE_IMAGE=docker.io/library/node:22-bookworm-slim\n"
-            "FROM ${AGENT_BASE_IMAGE}\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends python3 git "
-            "&& rm -rf /var/lib/apt/lists/*\n"
-            "WORKDIR /app\nCOPY robot_api.py /app/robot_api.py\n"
-            "ENV PYTHONPATH=/app\n"
-        )
-        shutil.copyfile(ROOT / "robot_api.py", env / "robot_api.py")
+        (task / "task.toml").write_text(config.replace('"TASK_ID"', json.dumps(name)))
+        (env / "docker-compose.yaml").write_text(compose.replace("TASK_ID", name))
         test = verifier / "test.sh"
-        test.write_text(TEST.replace("TASK_ID", name))
+        test.write_text(TEST)
         test.chmod(0o755)
-        (verifier / "Dockerfile").write_text(
-            "ARG VERIFIER_BASE_IMAGE=docker.io/library/python:3.12-slim\n"
-            "FROM ${VERIFIER_BASE_IMAGE}\n"
-            "COPY test.sh /tests/test.sh\n"
-        )
         (verifier / "docker-compose.yaml").write_text(
-            "services:\n  main:\n    build:\n      context: .\n      args:\n"
-            "        VERIFIER_BASE_IMAGE: ${HARBOR_ISAAC_VERIFIER_IMAGE:-docker.io/library/python:3.12-slim}\n"
+            f"services:\n  main:\n    image: {verifier_image}\n    pull_policy: never\n"
         )
         oracle_dir = ROOT / "oracle"
         actions = oracle_dir / f"{name}.json"

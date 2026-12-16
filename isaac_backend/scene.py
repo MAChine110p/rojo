@@ -50,6 +50,9 @@ class Scene:
             for joint in body["joints"]:
                 if joint["kind"] != "free":
                     self.joint(path, body, by_id[body["parent"]], joint)
+        for index, goal in enumerate(spec["task"]["goals"]):
+            if goal.get("show_target"):
+                self.target_ring(f"/World/TargetRing{index}", goal["offset"], goal["threshold"])
         for cloth in spec["cloth"]:
             self.surface(cloth)
         for cam in spec["cameras"]:
@@ -67,6 +70,25 @@ class Scene:
             camera.GetHorizontalApertureAttr().Set(20.955)
             camera.GetVerticalApertureAttr().Set(vertical)
             camera.GetFocalLengthAttr().Set(vertical / (2 * math.tan(math.radians(cam["fov"]) / 2)))
+
+    def target_ring(self, path, center, radius):
+        """Draw a non-colliding band just above the target surface."""
+        ring = UsdGeom.Mesh.Define(self.stage, path)
+        segments = 96
+        points, indices = [], []
+        for i in range(segments):
+            angle = 2 * math.pi * i / segments
+            for r in (radius - .005, radius + .005):
+                points.append((r * math.cos(angle), r * math.sin(angle), .001))
+            start = 2 * i
+            following = 2 * ((i + 1) % segments)
+            indices.extend((start, start + 1, following + 1, following))
+        ring.CreatePointsAttr(points)
+        ring.CreateFaceVertexCountsAttr([4] * segments)
+        ring.CreateFaceVertexIndicesAttr(indices)
+        ring.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+        ring.CreateDisplayColorAttr([Gf.Vec3f(.01, .28, 1.0)])
+        ring.AddTranslateOp().Set(Gf.Vec3d(*center))
 
     def shape(self, path, shape, owner):
         kind = shape["kind"]

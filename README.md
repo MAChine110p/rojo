@@ -29,7 +29,6 @@ flowchart LR
 | `jobs/` | 本地生成的 Harbor 任务包、源视频关键帧和服务器试跑产物。 |
 | [`training/`](training/) | 逐步回放仿真动作并把合格的 Agent 交互导出为 SFT 数据。 |
 
-[项目指引](docs/project-guide.md)按《RoboUniverse-10K》的方法梳理场景验收、Harbor 批跑和轨迹采集。
 
 ## 快速启动
 
@@ -81,10 +80,9 @@ harbor --version
 docker version
 docker compose version
 nvidia-smi -L
-export ISAAC_IMAGE=nvcr.io/nvidia/isaac-sim:5.1.0
 export ISAAC_BACKEND_DIR="$PWD/isaac_backend"
 export GPU_UUID='GPU-替换为分配卡的UUID'
-docker run --rm --gpus "device=$GPU_UUID" --entrypoint nvidia-smi "$ISAAC_IMAGE" -L
+docker run --rm --gpus "device=$GPU_UUID" --entrypoint nvidia-smi nvcr.io/nvidia/isaac-sim:5.1.0 -L
 python3 isaac_backend/package_harbor.py
 docker compose -f jobs/harbor-isaac/droid_006/environment/docker-compose.yaml config
 ```
@@ -96,9 +94,13 @@ harbor run -p jobs/harbor-isaac/droid_006 -e docker -a nop -n 1 -o ../log
 harbor run -c harbor.yaml
 ```
 
-`harbor.yaml` 默认用 Docker 和 `gpt-6.2-sol` 运行一次 `droid_006`，产物写入工作区的 `log/`。已有任务包时可跳过打包步骤。使用 OpenAI 兼容的 Responses 服务时，通过环境变量设置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
+`harbor.yaml` 默认用 Docker 和 `gpt-6.3-astra` 运行一次 `droid_006`，产物写入工作区的 `log/`。已有任务包时可跳过打包步骤。使用 OpenAI 兼容的 Responses 服务时，通过环境变量设置 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。
 
-给 Codex 命令加 `-p jobs/harbor-isaac` 可遍历全部任务，加 `-p jobs/harbor-isaac/droid_074` 可指定其他单个任务。每个 trial 启动一个 Isaac Sim 实例，Job 默认串行执行。更新源任务后，可用 `python3 isaac_backend/package_harbor.py --out jobs/harbor-isaac-next` 打包到新目录，再用 `-p` 指定该目录或其中的任务。可通过 `HARBOR_ISAAC_AGENT_IMAGE`、`HARBOR_ISAAC_VERIFIER_IMAGE` 指定兼容的 Node 22 Debian、Python 3.12 镜像或镜像站地址。
+给 Codex 命令加 `-p jobs/harbor-isaac` 可遍历全部任务，加 `-p jobs/harbor-isaac/droid_074` 可指定其他单个任务。每个 trial 启动一个 Isaac Sim 实例，Job 默认串行执行。
+
+在运行 Harbor 的 Docker 主机上打包。打包器为整批任务准备共享的 Agent 和 verifier 镜像，后续打包会复用本地已有镜像。仿真服务默认使用固定摘要的 Isaac Sim 5.1.0，本地没有该镜像时由 Docker 拉取。可以用 `ISAAC_IMAGE` 为整批任务指定其他仿真镜像。打包时可以通过 `HARBOR_ISAAC_AGENT_IMAGE` 和 `HARBOR_ISAAC_VERIFIER_IMAGE` 指定兼容的 Node 22 Debian 和 Python 3.12 基础镜像。
+
+更新源任务或迁移旧任务包时，运行 `python3 isaac_backend/package_harbor.py --out jobs/harbor-isaac-next`，再用 `-p` 指定新目录或其中的任务。
 
 已有 Oracle 的任务及逐项验收见 [Oracle 状态](docs/oracle-status.md)。仿真容器可用时，可用以下命令跑参考策略并收集独立 verifier 的奖励。
 
